@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+set -e
+
+TEMPLATE_DIR="${HOME}/.local/share/tmux-ai-team/templates"
+CONFIG_FILE=".ai-team.conf"
+
+detect_clip() {
+  if command -v pbcopy >/dev/null 2>&1; then echo "pbcopy"
+  elif command -v wl-copy >/dev/null 2>&1; then echo "wl-copy"
+  elif command -v xclip >/dev/null 2>&1; then echo "xclip -selection clipboard"
+  else echo "cat"
+  fi
+}
+
+session_for_workdir() {
+  local workdir="$1" base hash
+  base="$(basename "$workdir" | tr '.:' '-')"
+
+  if command -v shasum >/dev/null 2>&1; then
+    hash="$(printf '%s' "$workdir" | shasum -a 256 | cut -c1-12)"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    hash="$(printf '%s' "$workdir" | sha256sum | cut -c1-12)"
+  elif command -v cksum >/dev/null 2>&1; then
+    hash="$(printf '%s' "$workdir" | cksum | awk '{print $1}')"
+  else
+    hash="0"
+  fi
+
+  printf 'ai-%s-%s' "$base" "$hash"
+}
+
+load_config() {
+  PANE_0_ROLE="Lead Worker (Gemini CLI)"
+  PANE_0_CMD="gemini"
+  PANE_1_ROLE="Auditor (Codex / Copilot)"
+  PANE_1_CMD='echo "Codex san sang (go: codex hoac git diff | codex \"...\")"'
+  PANE_2_ROLE="Control Shell"
+  PANE_2_CMD="git status -s 2>/dev/null; ls -1"
+  CLIP_CMD="$(detect_clip)"
+  IGNORE_DIRS="node_modules|.git|dist|build"
+
+  if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$CONFIG_FILE"
+  fi
+
+  clip_program="${CLIP_CMD%% *}"
+  if ! command -v "$clip_program" >/dev/null 2>&1; then
+    CLIP_CMD="$(detect_clip)"
+  fi
+
+  if [ "$PANE_0_CMD" = "gemini" ] && ! command -v gemini >/dev/null 2>&1; then
+    PANE_0_CMD='echo "Gemini CLI chua duoc cai dat. Cai gemini de dung pane nay."'
+  fi
+}
+
+cmd_init() {
+  echo "Khoi tao AI Team trong: $(pwd)"
+  for file in AGENTS.md PLAN.md HANDOFF.md; do
+    if [ ! -f "$file" ]; then
+      cp "$TEMPLATE_DIR/$file" "./$file"
+      echo "  [+] Da tao $file"
+    else
+      echo "  [=] Giu nguyen $file (da ton tai)"
+    fi
+  done
+
+  if [ ! -f "$CONFIG_FILE" ]; then
+    cp "$TEMPLATE_DIR/ai-team.conf" "./$CONFIG_FILE"
+    echo "  [+] Da tao $CONFIG_FILE"
+  else
+    echo "  [=] Giu nguyen $CONFIG_FILE (da ton tai)"
+  fi
+
+  echo ""
+  echo "Hoan tat! Chinh vai tro agents trong $CONFIG_FILE, sau do chay: ai-team start"
+}
+
+cmd_start() {
+  if ! command -v tmux >/dev/null 2>&1; then
+    echo "Loi: Chua cai dat tmux. Hay cai dat tmux truoc."
+    exit 1
+  fi
+
+  load_config
+  local workdir session
+  workdir="$(pwd)"
+  session="$(session_for_workdir "$workdir")"
+
+  if tmux has-session -t "$session" 2>/dev/null; then
+    if [ -t 1 ]; then
+      tmux attach-session -t "$session"
+    else
+      echo "Da mo session tmux: $session"
+    fi
+    exit 0
+  fi
+
+  tmux new-session -d -s "$session" -c "$workdir"
+  local window pane0 pane1 pane2
+  window="$(tmux display-message -p -t "$session:" '#{window_index}')"
+  tmux rename-window -t "$session:$window" "agents"
+  pane0="$(tmux display-message -p -t "$session:$window" '#{pane_id}')"
+  pane1="$(tmux split-window -h -p 40 -t "$pane0" -c "$workdir" -P -F '#{pane_id}')"
+  pane2="$(tmux split-window -v -p 45 -t "$pane1" -c "$workdir" -P -F '#{pane_id}')"
+
+  tmux select-pane -t "$pane0" -T "$PANE_0_ROLE"
+  tmux select-pane -t "$pane1" -T "$PANE_1_ROLE"
+  tmux select-pane -t "$pane2" -T "$PANE_2_ROLE"
+
+  tmux set-option -t "$session" pane-border-status top
+  tmux set-option -t "$session" pane-border-format " #{pane_index}: #{pane_title} "
+
+  sleep 0.2
+  tmux send-keys -t "$pane0" "$PANE_0_CMD" C-m
+  tmux send-keys -t "$pane1" "$PANE_1_CMD" C-m
+  tmux send-keys -t "$pane2" "$PANE_2_CMD" C-m
+
+  tmux select-pane -t "$pane0"
+  if [ -t 1 ]; then
+    tmux attach-session -t "$session"
+  else
+    echo "Da tao session tmux: $session"
+  fi
+}
+
+cmd_ctx_plan() {
+  load_config
+  {
+    echo "=== TREE ==="
+    if command -v tree >/dev/null 2>&1; then
+      tree -L 3 -I "$IGNORE_DIRS"
+    else
+      find . -maxdepth 3 -not -path '*/.*'
+    fi
+    echo ""
+    echo "=== GIT STATUS ==="
+    git status -s 2>/dev/null || true
+    echo ""
+    echo "=== YEU CAU ==="
+    echo "Dua vao cau truc tren, hay xuat noi dung file PLAN.md (cac buoc [ ] doc lap, nho nhat co the)."
+  } | eval "$CLIP_CMD"
+  echo "Da copy context lap plan vao clipboard (dung cho Claude Free / Gemini Web)."
+}
+
+cmd_ctx_review() {
+  load_config
+  {
+    echo "=== DIFF STAT ==="
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+      git diff HEAD --stat
+    else
+      git diff --cached --stat 2>/dev/null || true
+    fi
+    echo ""
+    echo "=== GIT DIFF ==="
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+      git diff HEAD
+    else
+      git diff --cached 2>/dev/null || true
+    fi
+    echo ""
+    echo "=== YEU CAU ==="
+    echo "Review git diff tren: tim bug logic, edge-case va de xuat sua ngan gon nhat."
+  } | eval "$CLIP_CMD"
+  echo "Da copy git diff vao clipboard."
+}
+
+case "${1:-start}" in
+  init)       cmd_init ;;
+  start)      cmd_start ;;
+  ctx-plan)   cmd_ctx_plan ;;
+  ctx-review) cmd_ctx_review ;;
+  -h|--help)
+    echo "Cach dung: ai-team [init|start|ctx-plan|ctx-review]"
+    echo "  init        Tao AGENTS.md, PLAN.md, HANDOFF.md va .ai-team.conf trong repo hien tai"
+    echo "  start       Mo (hoac attach) tmux session 3 pane theo .ai-team.conf"
+    echo "  ctx-plan    Copy cau truc du an vao clipboard de dan vao Claude Free"
+    echo "  ctx-review  Copy git diff vao clipboard de review"
+    ;;
+  *)
+    echo "Lenh khong hop le: $1 (dung 'ai-team --help')"
+    exit 1
+    ;;
+esac
