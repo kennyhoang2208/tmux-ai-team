@@ -9,11 +9,30 @@ Terminal-native multi-agent workflow for `tmux` using free/low-quota CLI agents 
 
 • `tmux`.
 • `git`.
+• `ai-team` installed.
 • Optional: `tree`, clipboard utility (`pbcopy`, `wl-copy`, or `xclip`).
 
-## Installation / Cài đặt
+## Install / Cài đặt
+
+From the `tmux-ai-team` source directory, run:
 
 ```bash
-git clone [https://github.com/](https://github.com/)<username>/tmux-ai-team.git
-cd tmux-ai-team
 ./install.sh
+```
+
+If the installer says `~/.local/bin` is not on your `PATH`, add this line to `~/.zshrc` or `~/.bashrc`, then open a new terminal:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Example project: trip-planner
+
+After installing `ai-team`, clone and onboard the project:
+
+```bash
+git clone https://github.com/kennyhoang2208/trip-planner.git
+cd trip-planner
+ai-team init
+ai-team start
+```
